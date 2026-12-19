@@ -193,8 +193,15 @@ def train_and_evaluate_run(
             epochs_without_improve = 0
         else:
             epochs_without_improve += 1
-            if epochs_without_improve >= patience:
-                break
+
+        print(
+            f"[{run_name}] ep {epoch:02d}/{epochs} | train_loss={train_loss:.4f} | "
+            f"val_macro_f1={val_f1:.4f} (best={best_val_f1:.4f} @ ep {best_epoch})",
+            flush=True,
+        )
+        if epochs_without_improve >= patience:
+            print(f"[{run_name}] Early stopping at epoch {epoch}", flush=True)
+            break
 
     # Restore best validation checkpoint and run ONE-TIME test evaluation
     model.load_state_dict(best_state)

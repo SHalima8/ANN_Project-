@@ -157,6 +157,10 @@ def run_mlp_baseline(
             best_val_f1 = val_f1
             best_state = copy.deepcopy(model.state_dict())
             best_epoch = epoch
+        print(
+            f"[{run_name}] ep {epoch:02d}/{epochs} | val_macro_f1={val_f1:.4f} (best={best_val_f1:.4f})",
+            flush=True,
+        )
 
     model.load_state_dict(best_state)
     model.eval()
@@ -233,6 +237,10 @@ def run_plain_cnn(
             best_val_f1 = val_f1
             best_state = copy.deepcopy(model.state_dict())
             best_epoch = epoch
+        print(
+            f"[{run_name}] ep {epoch:02d}/{epochs} | val_macro_f1={val_f1:.4f} (best={best_val_f1:.4f})",
+            flush=True,
+        )
 
     model.load_state_dict(best_state)
     te_probs, te_y, te_cases = _predict_cnn(model, test_loader, device)
