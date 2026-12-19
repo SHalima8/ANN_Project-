@@ -18,7 +18,7 @@ from sklearn.metrics import (f1_score, balanced_accuracy_score,
                              precision_recall_fscore_support, confusion_matrix)
 
 from src.config import PROC_DIR, SPLIT_DIR, ROOT, MAIN_CLASSES, SEED
-from src.features import FEATURES
+from src.handcrafted_features import FEATURES
 from src.make_splits import TAG
 
 RESULTS = ROOT / 'results'

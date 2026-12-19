@@ -3,7 +3,7 @@ Computed ONCE for every window from the RAW (un-normalised) signal and saved to
 data/processed/<tag>_features.csv. Nothing here is fitted on data, so there is no leakage;
 standardisation (which IS fitted) happens later, on the training split only.
 
-Usage: python -m src.features --win 10 --stride 10          (add --limit 500 to test quickly)
+Usage: python -m src.handcrafted_features --win 10 --stride 10          (add --limit 500 to test quickly)
 """
 import argparse
 import warnings

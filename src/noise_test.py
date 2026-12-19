@@ -22,7 +22,7 @@ from sklearn.metrics import f1_score, balanced_accuracy_score
 
 from src.config import PROC_DIR, SPLIT_DIR, ROOT, MAIN_CLASSES, SEED
 from src.make_splits import TAG
-from src.features import FEATURES, window_features
+from src.handcrafted_features import FEATURES, window_features
 from src.train_mlp import MLP
 from src.train_cnn import PlainCNN
 
