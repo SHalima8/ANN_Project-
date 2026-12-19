@@ -9,10 +9,12 @@ import torch
 
 from src.data import (
     ECGWindowDataset,
+    MemmapECGDataset,
     clean_ecg_window,
     extract_case_windows,
     generate_synthetic_ecg_dataset,
     label_window_from_intervals,
+    load_halima_dataset,
     make_patient_disjoint_splits,
     parse_annotation_intervals,
 )
@@ -231,4 +233,63 @@ def test_vitaldb_annotation_parsing_and_windowing():
 
     # Flatline waveform must be rejected by clean_ecg_window
     assert clean_ecg_window(np.ones(5000, dtype=np.float32), expected_len=5000) is None
+
+
+def test_halima_protocol_loader(tmp_path):
+    from src.config import MAIN_CLASSES
+
+    proc_dir = tmp_path / "processed"
+    split_dir = tmp_path / "splits"
+    proc_dir.mkdir()
+    split_dir.mkdir()
+
+    # 12 clean main-task windows across 6 patients + 2 non-main-task rows
+    n_total = 14
+    X = np.random.randn(n_total, 5000).astype(np.float32)
+    np.save(proc_dir / "w10_s10_X.npy", X)
+
+    case_ids = [10, 10, 20, 20, 30, 30, 40, 40, 50, 50, 60, 60, 10, 20]
+    labels = [MAIN_CLASSES[i % 6] for i in range(12)] + ["Noise", "AVB"]
+    quality = ["clean"] * 12 + ["noise", "clean"]
+    main_task = [True] * 12 + [False, False]
+    meta = pd.DataFrame(
+        {
+            "window_id": np.arange(n_total),
+            "case_id": case_ids,
+            "start_sec": np.arange(n_total) * 10.0,
+            "n_beats": [10] * n_total,
+            "label": labels,
+            "quality": quality,
+            "main_task": main_task,
+        }
+    )
+    meta.to_csv(proc_dir / "w10_s10_meta.csv", index=False)
+
+    split_df = pd.DataFrame(
+        {
+            "case_id": [10, 20, 30, 40, 50, 60],
+            "split": ["train", "train", "train", "train", "val", "test"],
+        }
+    )
+    split_df.to_csv(split_dir / "patient_p0.csv", index=False)
+
+    bundle = load_halima_dataset(partition=0, proc_dir=proc_dir, split_dir=split_dir)
+    assert bundle["protocol"] == "halima"
+    assert bundle["class_names"] == list(MAIN_CLASSES)
+    assert len(bundle["splits"]["train"]) == 8
+    assert len(bundle["splits"]["val"]) == 2
+    assert len(bundle["splits"]["test"]) == 2
+
+    ds = MemmapECGDataset(
+        bundle["X_memmap"],
+        bundle["splits"]["train"],
+        bundle["labels"],
+        bundle["case_ids"],
+        mu=bundle["mu"],
+        sd=bundle["sd"],
+    )
+    x0, y0, c0 = ds[0]
+    assert x0.shape == (1, 5000)
+    assert 0 <= int(y0) < 6
+    assert c0 in (10, 20, 30, 40)
 

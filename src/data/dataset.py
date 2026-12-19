@@ -7,9 +7,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+import pandas as pd
 import torch
 from sklearn.model_selection import StratifiedShuffleSplit
 from torch.utils.data import Dataset
+
+from src.config import MAIN_CLASSES, PROC_DIR, SEED, SPLIT_DIR
 
 
 DEFAULT_CLASS_NAMES: List[str] = [
@@ -235,4 +238,118 @@ def generate_synthetic_ecg_dataset(
         "case_ids": case_ids_arr,
         "class_names": list(DEFAULT_CLASS_NAMES),
         "splits": splits,
+    }
+
+
+class MemmapECGDataset(Dataset):
+    """Memory-efficient Dataset reading directly from Sadia Halima's w10_s10_X.npy memmap."""
+
+    def __init__(
+        self,
+        X_memmap: np.ndarray,
+        indices: np.ndarray,
+        labels: np.ndarray,
+        case_ids: np.ndarray,
+        mu: Optional[float] = None,
+        sd: Optional[float] = None,
+    ) -> None:
+        self.X = X_memmap
+        self.indices = np.asarray(indices, dtype=np.int64)
+        self.labels = np.asarray(labels, dtype=np.int64)
+        self.case_ids = np.asarray(case_ids, dtype=np.int64)
+        self.mu = mu
+        self.sd = sd
+
+    def __len__(self) -> int:
+        return len(self.indices)
+
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, int]:
+        wid = int(self.indices[idx])
+        sig = np.array(self.X[wid], dtype=np.float32)
+        if self.mu is not None and self.sd is not None:
+            sig = (sig - self.mu) / self.sd
+        else:
+            sig = (sig - sig.mean()) / (sig.std() + 1e-6)
+        x_t = torch.from_numpy(sig).unsqueeze(0)  # (1, 5000)
+        y_t = torch.tensor(int(self.labels[wid]), dtype=torch.long)
+        cid = int(self.case_ids[wid])
+        return x_t, y_t, cid
+
+
+def load_halima_dataset(
+    partition: int = 0,
+    split_kind: str = "patient",
+    tag: str = "w10_s10",
+    proc_dir: str | Path = PROC_DIR,
+    split_dir: str | Path = SPLIT_DIR,
+    norm_sample_size: int = 2000,
+    seed: int = SEED,
+) -> Dict[str, Any]:
+    """Load Sadia Halima's locked w10_s10_X.npy, w10_s10_meta.csv, and locked splits.
+
+    Matches Saliha Waqas's `src/windows_loader.py` protocol identically so all 3 group
+    members compare models on the exact same 6 classes, windows, and case-disjoint splits.
+    """
+    proc_root = Path(proc_dir)
+    split_root = Path(split_dir)
+
+    X = np.load(proc_root / f"{tag}_X.npy", mmap_mode="r")
+    meta = pd.read_csv(proc_root / f"{tag}_meta.csv")
+    if len(X) != len(meta):
+        raise ValueError(f"X has {len(X)} rows but meta has {len(meta)}.")
+    if not np.array_equal(meta["window_id"].to_numpy(), np.arange(len(meta))):
+        raise ValueError("window_id must match row index of X.")
+
+    class_to_id = {c: i for i, c in enumerate(MAIN_CLASSES)}
+    main_mask = meta["main_task"].to_numpy(dtype=bool)
+    labels = np.full(len(meta), -1, dtype=np.int64)
+    labels[main_mask] = meta.loc[main_mask, "label"].map(class_to_id).to_numpy()
+    if np.any(labels[main_mask] < 0):
+        raise ValueError("Found main_task rows whose label is not in src.config.MAIN_CLASSES.")
+
+    case_ids = meta["case_id"].to_numpy(dtype=np.int64)
+
+    if split_kind == "patient":
+        sp = pd.read_csv(split_root / f"patient_p{partition}.csv")
+        case_to_split = dict(zip(sp["case_id"].astype(int), sp["split"]))
+        split_col = meta["case_id"].astype(int).map(case_to_split)
+    elif split_kind == "random":
+        sp = pd.read_csv(split_root / f"random_window_p{partition}.csv")
+        win_to_split = dict(zip(sp["window_id"].astype(int), sp["split"]))
+        split_col = meta["window_id"].astype(int).map(win_to_split)
+    else:
+        raise ValueError(f"split_kind must be 'patient' or 'random', got {split_kind!r}.")
+
+    split_col = split_col.where(main_mask)
+    wid = meta["window_id"].to_numpy(dtype=np.int64)
+    splits = {s: wid[(split_col == s).to_numpy()] for s in ("train", "val", "test")}
+
+    if sum(len(v) for v in splits.values()) != int(main_mask.sum()):
+        raise ValueError("Some main_task windows have no split assignment in the locked split CSV.")
+
+    if split_kind == "patient":
+        cases = {s: set(case_ids[splits[s]].tolist()) for s in splits}
+        assert cases["train"].isdisjoint(cases["val"]), "Patient leakage between train and val!"
+        assert cases["train"].isdisjoint(cases["test"]), "Patient leakage between train and test!"
+        assert cases["val"].isdisjoint(cases["test"]), "Patient leakage between val and test!"
+
+    # Training-only global normalization statistics (no validation/test leakage)
+    rng = np.random.default_rng(seed)
+    tr_ids = splits["train"]
+    pick = np.sort(rng.choice(tr_ids, size=min(norm_sample_size, len(tr_ids)), replace=False))
+    sample = np.asarray(X[pick], dtype=np.float64)
+    mu = float(sample.mean())
+    sd = float(sample.std() + 1e-6)
+
+    return {
+        "protocol": "halima",
+        "X_memmap": X,
+        "labels": labels,
+        "case_ids": case_ids,
+        "class_names": list(MAIN_CLASSES),
+        "splits": splits,
+        "mu": mu,
+        "sd": sd,
+        "partition": int(partition),
+        "split_kind": split_kind,
     }

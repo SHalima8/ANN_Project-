@@ -27,7 +27,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data import ECGWindowDataset, generate_synthetic_ecg_dataset, load_npz_dataset
+from src.data import (
+    ECGWindowDataset,
+    MemmapECGDataset,
+    generate_synthetic_ecg_dataset,
+    load_halima_dataset,
+    load_npz_dataset,
+)
 from src.evaluation import (
     TemperatureScaler,
     compute_classification_metrics,
@@ -98,12 +104,12 @@ def train_and_evaluate_run(
     loss_name: str,
     dataset_bundle: Dict[str, Any],
     output_dir: Path,
-    epochs: int = 25,
-    batch_size: int = 32,
+    epochs: int = 30,
+    batch_size: int = 64,
     lr: float = 1e-3,
-    weight_decay: float = 1e-4,
+    weight_decay: float = 0.0,
     patience: int = 7,
-    n_bootstrap: int = 500,
+    n_bootstrap: int = 1000,
     seed: int = 42,
     device: torch.device | None = None,
 ) -> Dict[str, Any]:
@@ -111,16 +117,23 @@ def train_and_evaluate_run(
     set_seed(seed)
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    signals = dataset_bundle["signals"]
     labels = dataset_bundle["labels"]
     case_ids = dataset_bundle["case_ids"]
     class_names = dataset_bundle["class_names"]
     splits = dataset_bundle["splits"]
     num_classes = len(class_names)
 
-    train_ds = ECGWindowDataset(signals[splits["train"]], labels[splits["train"]], case_ids[splits["train"]])
-    val_ds = ECGWindowDataset(signals[splits["val"]], labels[splits["val"]], case_ids[splits["val"]])
-    test_ds = ECGWindowDataset(signals[splits["test"]], labels[splits["test"]], case_ids[splits["test"]])
+    if dataset_bundle.get("protocol") == "halima":
+        X_mem = dataset_bundle["X_memmap"]
+        mu, sd = dataset_bundle["mu"], dataset_bundle["sd"]
+        train_ds = MemmapECGDataset(X_mem, splits["train"], labels, case_ids, mu=mu, sd=sd)
+        val_ds = MemmapECGDataset(X_mem, splits["val"], labels, case_ids, mu=mu, sd=sd)
+        test_ds = MemmapECGDataset(X_mem, splits["test"], labels, case_ids, mu=mu, sd=sd)
+    else:
+        signals = dataset_bundle["signals"]
+        train_ds = ECGWindowDataset(signals[splits["train"]], labels[splits["train"]], case_ids[splits["train"]])
+        val_ds = ECGWindowDataset(signals[splits["val"]], labels[splits["val"]], case_ids[splits["val"]])
+        test_ds = ECGWindowDataset(signals[splits["test"]], labels[splits["test"]], case_ids[splits["test"]])
 
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
@@ -244,22 +257,24 @@ def train_and_evaluate_run(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Sadia Ahmad's CS320 ECG experiments (E1, E3, E7).")
+    parser.add_argument("--protocol", choices=["halima", "npz"], default="halima", help="Team data protocol.")
+    parser.add_argument("--partition", type=int, default=0, help="Locked partition index (0, 1, or 2) for halima protocol.")
+    parser.add_argument("--split-kind", choices=["patient", "random"], default="patient")
     parser.add_argument("--experiment", choices=["e1", "e3", "e7", "all"], default="all")
     parser.add_argument("--model", choices=["vgg1d", "inception1d", "both"], default="both")
-    parser.add_argument("--data-npz", type=str, default=None, help="Path to preprocessed VitalDB .npz dataset.")
-    parser.add_argument("--splits-json", type=str, default=None, help="Optional patient-disjoint splits JSON.")
+    parser.add_argument("--data-npz", type=str, default=None, help="Path to preprocessed VitalDB .npz dataset (if protocol=npz).")
+    parser.add_argument("--splits-json", type=str, default=None, help="Optional patient-disjoint splits JSON (if protocol=npz).")
     parser.add_argument("--smoke-test", action="store_true", help="Run fast offline verification on synthetic ECG data.")
-    parser.add_argument("--epochs", type=int, default=25)
-    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--n-bootstrap", type=int, default=500)
+    parser.add_argument("--n-bootstrap", type=int, default=1000)
     parser.add_argument("--output-dir", type=str, default="results/sadia_ahmad")
     args = parser.parse_args()
 
-    if args.data_npz:
-        dataset_bundle = load_npz_dataset(args.data_npz, splits_json=args.splits_json, seed=args.seed)
-    elif args.smoke_test:
+    if args.smoke_test:
         dataset_bundle = generate_synthetic_ecg_dataset(
             n_cases=30,
             windows_per_case=4,
@@ -267,8 +282,16 @@ def main() -> None:
             fs=100,
             seed=args.seed,
         )
+    elif args.data_npz:
+        dataset_bundle = load_npz_dataset(args.data_npz, splits_json=args.splits_json, seed=args.seed)
+    elif args.protocol == "halima":
+        dataset_bundle = load_halima_dataset(
+            partition=args.partition,
+            split_kind=args.split_kind,
+            seed=args.seed,
+        )
     else:
-        raise SystemExit("Provide --data-npz <path> for VitalDB data, or --smoke-test for offline verification.")
+        raise SystemExit("Provide --protocol halima (with w10_s10_X.npy), --data-npz <path>, or --smoke-test.")
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -301,6 +324,7 @@ def main() -> None:
                 epochs=epochs,
                 batch_size=args.batch_size,
                 lr=args.lr,
+                weight_decay=args.weight_decay,
                 n_bootstrap=n_boot,
                 seed=args.seed,
             )
@@ -322,6 +346,7 @@ def main() -> None:
                 epochs=epochs,
                 batch_size=args.batch_size,
                 lr=args.lr,
+                weight_decay=args.weight_decay,
                 n_bootstrap=n_boot,
                 seed=args.seed,
             )

@@ -27,9 +27,8 @@ python -m pytest -v tests/test_sadia_ahmad.py
 # 2. Offline smoke test (synthetic patient-grouped ECG)
 python scripts/train_sadia_ahmad.py --smoke-test
 
-# 3. Prepare real PhysioNet VitalDB Arrhythmia v1.0.0 dataset (requires vitaldb package)
-python scripts/prepare_vitaldb.py --sample-rate 500 --window-sec 10 --min-windows 30
-
-# 4. Full experiments on preprocessed VitalDB .npz dataset
-python scripts/train_sadia_ahmad.py --experiment all --model both --data-npz data/processed/vitaldb_windows.npz --splits-json splits/patient_disjoint_splits.json --epochs 30 --batch-size 32
+# 3. Run using Sadia Halima's locked team protocol (w10_s10_X.npy + splits/patient_p0.csv)
+python -m src.download
+python -m src.preprocess --win 10 --stride 10
+python scripts/train_sadia_ahmad.py --protocol halima --partition 0 --experiment all --model both --epochs 30 --batch-size 64
 ```
