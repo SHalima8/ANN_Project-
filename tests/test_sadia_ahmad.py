@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
-from src.data import ECGWindowDataset, generate_synthetic_ecg_dataset, make_patient_disjoint_splits
+from src.data import (
+    ECGWindowDataset,
+    clean_ecg_window,
+    extract_case_windows,
+    generate_synthetic_ecg_dataset,
+    label_window_from_intervals,
+    make_patient_disjoint_splits,
+    parse_annotation_intervals,
+)
 from src.evaluation import (
     TemperatureScaler,
     compute_classification_metrics,
@@ -173,3 +182,53 @@ def test_ece_and_temperature_scaling(tmp_path):
         output_path=tmp_path / "rel.png",
     )
     assert rel_path.exists()
+
+
+def test_vitaldb_annotation_parsing_and_windowing():
+    # Simulate 30s recording from t=100s to t=130s at 500 Hz (total signal length = 140s * 500)
+    # 100-110s: N (clean)
+    # 110-120s: Noise (must be excluded)
+    # 120-130s: AFIB/AFL with Start1/End1 empty-rhythm boundary rows & bad_signal_quality=True
+    rows = []
+    for t in np.arange(100.5, 110.0, 1.0):
+        rows.append({"time_second": t, "beat_type": "N", "rhythm_label": "N", "bad_signal_quality": False, "bad_signal_quality_label": ""})
+    for t in np.arange(110.5, 120.0, 1.0):
+        rows.append({"time_second": t, "beat_type": "", "rhythm_label": "Noise", "bad_signal_quality": True, "bad_signal_quality_label": ""})
+    rows.append({"time_second": 120.1, "beat_type": "", "rhythm_label": "", "bad_signal_quality": True, "bad_signal_quality_label": "Start1"})
+    for t in np.arange(120.5, 130.0, 1.0):
+        rows.append({"time_second": t, "beat_type": "N", "rhythm_label": "AFIB/AFL", "bad_signal_quality": True, "bad_signal_quality_label": ""})
+    rows.append({"time_second": 129.9, "beat_type": "", "rhythm_label": "", "bad_signal_quality": True, "bad_signal_quality_label": "End1"})
+
+    ann_df = pd.DataFrame(rows)
+    fs = 500
+    t_axis = np.arange(140 * fs) / fs
+    ecg = np.sin(2 * np.pi * 1.2 * t_axis).astype(np.float32)
+
+    signals, labels, bad_flags, starts, stats = extract_case_windows(
+        case_id=1002,
+        ecg_signal=ecg,
+        ann_df=ann_df,
+        analysis_start=100.0,
+        analysis_end=130.0,
+        sample_rate=fs,
+        window_sec=10.0,
+        stride_sec=10.0,
+        min_purity=0.90,
+    )
+
+    assert len(signals) == 2
+    assert signals[0].shape == (5000,)
+    assert labels == ["N", "AFIB/AFL"]
+    assert bad_flags == [False, True]
+    assert starts == [100.0, 120.0]
+    assert stats["valid"] == 2
+    assert stats["excluded_noise"] == 1
+
+    # Ambiguous 50/50 split window should be dropped
+    intervals, bad_t = parse_annotation_intervals(ann_df, analysis_start=100.0, analysis_end=130.0)
+    lbl_amb, status_amb, _ = label_window_from_intervals(intervals, bad_t, 105.0, 115.0, min_purity=0.90)
+    assert lbl_amb is None and status_amb in ("ambiguous", "excluded_noise")
+
+    # Flatline waveform must be rejected by clean_ecg_window
+    assert clean_ecg_window(np.ones(5000, dtype=np.float32), expected_len=5000) is None
+

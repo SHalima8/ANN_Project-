@@ -14,18 +14,22 @@ This branch implements Sadia Ahmad's assigned models, evaluation engine, class-i
 - **Calibration Analysis (`src/evaluation/calibration.py`)**
   - 10-bin Expected Calibration Error (`compute_ece`), `TemperatureScaler` (fitted strictly on validation patients, applied once to test patients), and reliability diagrams.
 - **Dataset & Runner**
+  - `src/data/vitaldb_prep.py` & `scripts/prepare_vitaldb.py`: Downloads PhysioNet `vitaldb-arrhythmia/1.0.0` `metadata.csv` + 482 `Annotation_file_<case_id>.csv` files, streams `ECG_II` at 500 Hz via `vitaldb`, extracts 10-second (5,000-sample) windows with $\ge 90\%$ single-rhythm purity, excludes `Noise`/`Unclassifiable`, flags `bad_signal_quality`, and builds `data/processed/vitaldb_windows.npz` + `splits/patient_disjoint_splits.json`.
   - `src/data/dataset.py`: `ECGWindowDataset` (per-window z-score normalization), `load_npz_dataset`, and leakage-safe `make_patient_disjoint_splits`.
   - `scripts/train_sadia_ahmad.py`: Unified runner for **E1** (`vgg1d` & `inception1d`), **E3** (`ce`, `weighted_ce`, `focal`), and **E7** (ECE + temperature scaling).
 
 ## Running Tests & Experiments
 
 ```bash
-# Run automated unit tests
+# 1. Run automated unit tests
 python -m pytest -v tests/test_sadia_ahmad.py
 
-# Offline smoke test (synthetic patient-grouped ECG)
+# 2. Offline smoke test (synthetic patient-grouped ECG)
 python scripts/train_sadia_ahmad.py --smoke-test
 
-# Full experiments on preprocessed VitalDB .npz dataset
+# 3. Prepare real PhysioNet VitalDB Arrhythmia v1.0.0 dataset (requires vitaldb package)
+python scripts/prepare_vitaldb.py --sample-rate 500 --window-sec 10 --min-windows 30
+
+# 4. Full experiments on preprocessed VitalDB .npz dataset
 python scripts/train_sadia_ahmad.py --experiment all --model both --data-npz data/processed/vitaldb_windows.npz --splits-json splits/patient_disjoint_splits.json --epochs 30 --batch-size 32
 ```
