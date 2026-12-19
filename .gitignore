@@ -28,3 +28,12 @@ data/processed/*.npy
 Thumbs.db
 .vscode/
 .idea/
+
+
+data/raw/
+data/cache/
+data/processed/
+*.npy
+*.pt
+*.pth
+requirements-local.txt
