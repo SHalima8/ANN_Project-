@@ -6,6 +6,7 @@ __pycache__/
 venv/
 env/
 .env
+requirements-local.txt
 
 # Jupyter
 .ipynb_checkpoints/
@@ -27,3 +28,12 @@ data/processed/*.npy
 Thumbs.db
 .vscode/
 .idea/
+
+
+data/raw/
+data/cache/
+data/processed/
+*.npy
+*.pt
+*.pth
+requirements-local.txt
