@@ -39,3 +39,5 @@ data/processed/
 requirements-local.txt
 results/preds/
 results/checkpoints/
+
+ann_colab.zip

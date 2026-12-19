@@ -85,8 +85,9 @@ def main():
         ax.set_title(label)
         ax.set_ylim(0, 1.05)
     axes[0].set_ylabel('test score (mean +- sd over 3 partitions)')
-    axes[0].legend(loc='lower left', fontsize=8)
-    fig.tight_layout()
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='lower center', ncol=2, fontsize=9, frameon=False)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     fig.savefig(RES / 'h1_gap.png', dpi=150)
     print('\nsaved results/h1_table.csv, h1_per_class.csv, h1_gap.png')
 
