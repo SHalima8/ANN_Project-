@@ -7,9 +7,11 @@ with raw Lead II ECG (`ECG_II`) waveforms fetched via `vitaldb`, producing fixed
 
 from __future__ import annotations
 
-import csv
-import json
+import io
+import time
+import urllib.error
 import urllib.request
+import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -19,17 +21,36 @@ import pandas as pd
 
 
 PHYSIONET_BASE_URL = "https://physionet.org/files/vitaldb-arrhythmia/1.0.0"
+PHYSIONET_ZIP_URL = "https://physionet.org/content/vitaldb-arrhythmia/get-zip/1.0.0/"
 EXCLUDED_RHYTHMS = {"Noise", "Unclassifiable"}
 
 
+def _urlopen_with_retry(url: str, timeout: int = 60, max_retries: int = 5) -> bytes:
+    """Fetch URL bytes with exponential backoff on transient HTTP 429/5xx or network errors."""
+    last_err: Optional[Exception] = None
+    for attempt in range(max_retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == max_retries - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError) as exc:
+            last_err = exc
+            if attempt == max_retries - 1:
+                raise
+        time.sleep(min(2.0 ** attempt, 16.0))
+    raise RuntimeError(f"Failed to download {url}: {last_err}")
+
+
 def download_file_if_missing(url: str, dest_path: Path, timeout: int = 30) -> Path:
-    """Download a static PhysioNet file once and cache it locally."""
+    """Download a static PhysioNet file once with retries and cache it locally."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     if dest_path.exists() and dest_path.stat().st_size > 0:
         return dest_path
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read()
+    data = _urlopen_with_retry(url, timeout=timeout, max_retries=5)
     dest_path.write_bytes(data)
     return dest_path
 
@@ -38,16 +59,44 @@ def download_physionet_annotations(
     raw_dir: str | Path,
     case_ids: Optional[Sequence[int]] = None,
 ) -> Tuple[pd.DataFrame, Path]:
-    """Download `metadata.csv` and requested `Annotation_file_<case_id>.csv` files."""
+    """Download `metadata.csv` and `Annotation_Files/*.csv` via the 3.5 MB PhysioNet ZIP."""
     raw_root = Path(raw_dir)
-    meta_path = download_file_if_missing(f"{PHYSIONET_BASE_URL}/metadata.csv", raw_root / "metadata.csv")
-    meta_df = pd.read_csv(meta_path)
-
+    meta_path = raw_root / "metadata.csv"
     ann_dir = raw_root / "Annotation_Files"
+    ann_dir.mkdir(parents=True, exist_ok=True)
+
+    # Fast single-request ZIP download if metadata.csv or annotation files are missing
+    existing_ann = list(ann_dir.glob("Annotation_file_*.csv"))
+    if not (meta_path.exists() and len(existing_ann) >= 482):
+        try:
+            zip_bytes = _urlopen_with_retry(PHYSIONET_ZIP_URL, timeout=60, max_retries=5)
+            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                for member in zf.infolist():
+                    if member.is_dir():
+                        continue
+                    rel_parts = Path(member.filename).parts
+                    # Strip top-level archive folder name
+                    inner_rel = Path(*rel_parts[1:]) if len(rel_parts) > 1 else Path(rel_parts[0])
+                    if inner_rel.name == "metadata.csv" or (
+                        len(inner_rel.parts) == 2 and inner_rel.parts[0] == "Annotation_Files"
+                    ):
+                        target = raw_root / inner_rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(member) as src, open(target, "wb") as dst:
+                            dst.write(src.read())
+        except Exception:
+            # Fallback to per-file download with retries if ZIP endpoint fails
+            download_file_if_missing(f"{PHYSIONET_BASE_URL}/metadata.csv", meta_path)
+
+    if not meta_path.exists():
+        download_file_if_missing(f"{PHYSIONET_BASE_URL}/metadata.csv", meta_path)
+
+    meta_df = pd.read_csv(meta_path)
     target_cases = list(case_ids) if case_ids is not None else meta_df["case_id"].astype(int).tolist()
     for cid in target_cases:
         fname = f"Annotation_file_{int(cid)}.csv"
-        download_file_if_missing(f"{PHYSIONET_BASE_URL}/Annotation_Files/{fname}", ann_dir / fname)
+        if not (ann_dir / fname).exists():
+            download_file_if_missing(f"{PHYSIONET_BASE_URL}/Annotation_Files/{fname}", ann_dir / fname)
 
     return meta_df, ann_dir
 

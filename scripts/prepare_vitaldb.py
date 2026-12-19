@@ -73,8 +73,19 @@ def main() -> None:
 
         try:
             ann_df = pd.read_csv(ann_path)
-            vf = vitaldb.VitalFile(cid, ["ECG_II"])
-            ecg = vf.to_numpy(["ECG_II"], 1.0 / args.sample_rate)[:, 0]
+            ecg = None
+            last_err = None
+            for attempt in range(3):
+                try:
+                    vf = vitaldb.VitalFile(cid, ["ECG_II"])
+                    ecg = vf.to_numpy(["ECG_II"], 1.0 / args.sample_rate)[:, 0]
+                    break
+                except Exception as inner_exc:  # pragma: no cover - transient VitalDB retry
+                    last_err = inner_exc
+                    import time as _time
+                    _time.sleep(2.0 * (attempt + 1))
+            if ecg is None:
+                raise RuntimeError(last_err)
         except Exception as exc:  # pragma: no cover - network/remote VitalDB error guard
             print(f"[WARN] Skipping case {cid}: {exc}")
             failed_cases.append(cid)
